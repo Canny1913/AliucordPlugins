@@ -17,6 +17,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RelativeLayout
 import android.widget.TextView
+import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.constraintlayout.widget.ConstraintLayout.LayoutParams.PARENT_ID
 import androidx.core.content.ContextCompat
@@ -50,8 +52,11 @@ import com.discord.api.channel.Channel
 import com.discord.app.AppActivity
 import com.discord.databinding.WidgetChannelsListItemChannelPrivateBinding
 import com.discord.databinding.WidgetFriendsListAdapterItemFriendBinding
-import com.discord.models.message.Message
+import com.discord.models.domain.ModelNotificationSettings
+import com.discord.models.guild.Guild
+import com.discord.models.user.User
 import com.discord.stores.StoreChat
+import com.discord.stores.StoreMentions
 import com.discord.stores.StoreStream
 import com.discord.utilities.color.ColorCompat
 import com.discord.utilities.embed.InviteEmbedModel
@@ -81,6 +86,8 @@ import com.discord.widgets.chat.list.model.WidgetChatListModelMessages
 import com.discord.widgets.chat.list.model.`WidgetChatListModelMessages$Companion$get$1`
 import com.discord.widgets.friends.FriendsListViewModel
 import com.discord.widgets.friends.WidgetFriendsListAdapter
+import com.discord.widgets.guilds.list.GuildListItem
+import com.discord.widgets.guilds.list.WidgetGuildsListViewModel
 import com.discord.widgets.home.WidgetHome
 import com.discord.widgets.settings.account.WidgetSettingsAccount
 import com.github.canny1913.ObservableUtils.loggerSubscribe
@@ -103,10 +110,14 @@ import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.Collections
 import java.util.TimeZone
+import com.discord.api.message.Message as ApiMessage
+import com.discord.models.message.Message as ModelMessage
 
 
 @AliucordPlugin
 class Aversion : Plugin() {
+    var StoreMentions.mentionedMessages by accessField<HashMap<Long, ModelMessage>>()
+
     val configureReplySystemMessageMethod: Method =
         WidgetChatListAdapterItemMessage::class.java.getDeclaredMethod(
             "configureReplySystemMessage", Int::class.java
@@ -193,9 +204,9 @@ class Aversion : Plugin() {
                 messagesWithMetadata: WidgetChatListModelMessages.MessagesWithMetadata,
             ) ->
             val result = param.result as? WidgetChatListModelMessages ?: return@after
-                processChatEntries(
-                    messagesWithMetadata.messages, result.items
-                )
+            processChatEntries(
+                messagesWithMetadata.messages, result.items
+            )
         }
         patcher.before<WidgetChatListAdapter>(
             "onCreateViewHolder", ViewGroup::class.java, Int::class.java
@@ -205,11 +216,13 @@ class Aversion : Plugin() {
             }
         }
         // else chat will not refresh on relationship updates
-        patcher.after<WidgetChatListModelMessages.MessagesWithMetadata.Companion>("get",
-            Channel::class.java
+        patcher.after<WidgetChatListModelMessages.MessagesWithMetadata.Companion>(
+            "get", Channel::class.java
         ) { param ->
             val result = param.result as? Observable<*> ?: return@after
-            param.result = ObservableUtils.combineLatest(result, StoreIgnoredUsers.observe()) { model, _ -> model }.withComputation()
+            param.result = ObservableUtils.combineLatest(
+                result, StoreIgnoredUsers.observe()
+            ) { model, _ -> model }.withComputation()
         }
 
         patcher.after<WidgetChatListItem>(
@@ -271,7 +284,8 @@ class Aversion : Plugin() {
             channelListAdapterRef.get()?.run {
                 if (selectedGuildId != 0L) return@loggerSubscribe
                 val idx = internalData.indexOfFirst { item ->
-                    item is ChannelListItemPrivate && ChannelUtils.getDMRecipient(item.channel)?.id == (event.userId ?: event.id)
+                    item is ChannelListItemPrivate && ChannelUtils.getDMRecipient(item.channel)?.id == (event.userId
+                        ?: event.id)
                 }
                 // we need to provide payload else view layout gets postponed
                 recycler.post { notifyItemChanged(idx, Any()) }
@@ -294,8 +308,9 @@ class Aversion : Plugin() {
             val itemView = binding.root as RelativeLayout
             var indicatorView = itemView.findViewById<ImageView>(R.id.aversion_channel_indicator)
             if (indicatorView == null) {
-                LayoutInflater.from(pluginCtx!!).inflate(R.layout.aversion_channel_list_indicator, itemView)
-                indicatorView = itemView.findViewById(R.id.aversion_channel_indicator)
+                indicatorView = LayoutInflater.from(pluginCtx!!)
+                    .inflate(R.layout.aversion_channel_list_indicator, itemView, false)
+                    .addTo(itemView) as ImageView
             }
 
             if (!isIgnored && !isBlocked) {
@@ -314,44 +329,21 @@ class Aversion : Plugin() {
                 ColorCompat.getThemedColor(binding.f, mutedColorId)
             }
             binding.f.setTextColor(textColor)
-            val iconColor = if (item.selected) { textColor } else {
+            val iconColor = if (item.selected) {
+                textColor
+            } else {
                 ColorCompat.getThemedColor(binding.f, normalColorId)
             }
             indicatorView.imageTintList = ColorStateList.valueOf(iconColor)
         }
     }
+
     fun patchStores() {
-        GatewayAPI.onEvent<PartialReadyEvent>("READY") {
-            dispatch {
-                StoreIgnoredUsers.handleReady(
-                    it
-                )
-            }
-        }
-        GatewayAPI.onEvent<UserRelationshipEvent>("RELATIONSHIP_ADD") {
-            dispatch {
-                StoreIgnoredUsers.handleUpdate(
-                    it
-                )
-                if (it.type == RELATIONSHIP_BLOCKED || it.userIgnored) clearExpandedIds()
-            }
-        }
-        GatewayAPI.onEvent<UserRelationshipEvent>("RELATIONSHIP_UPDATE") {
-            dispatch {
-                StoreIgnoredUsers.handleUpdate(
-                    it
-                )
-                if (it.type == RELATIONSHIP_BLOCKED || it.userIgnored) clearExpandedIds()
-            }
-        }
-        GatewayAPI.onEvent<UserRelationshipEvent>("RELATIONSHIP_REMOVE") {
-            dispatch {
-                StoreIgnoredUsers.handleUpdate(
-                    it
-                )
-                if (it.type == RELATIONSHIP_BLOCKED || it.userIgnored) clearExpandedIds()
-            }
-        }
+        GatewayAPI.onEvent<PartialReadyEvent>("READY", ::handleReady)
+        GatewayAPI.onEvent<UserRelationshipEvent>("RELATIONSHIP_ADD", ::handleUpdate)
+        GatewayAPI.onEvent<UserRelationshipEvent>("RELATIONSHIP_UPDATE", ::handleUpdate)
+        GatewayAPI.onEvent<UserRelationshipEvent>("RELATIONSHIP_REMOVE", ::handleUpdate)
+
         val storeStream = StoreStream.Companion!!
         storeStream.authentication.`preLogoutSignal$app_productionGoogleRelease`.loggerSubscribe {
             StoreIgnoredUsers.handlePreLogout()
@@ -363,7 +355,47 @@ class Aversion : Plugin() {
                 blockedUsers.addAll(it)
             }
         storeStream.channelsSelected.observeId().r().withComputation().loggerSubscribe {
-            dispatch { clearExpandedIds() }
+            dispatch(::clearExpandedIds)
+        }
+        patcher.after<StoreMentions>("computeMentionCounts") { param ->
+            val result = param.result as? HashMap<Long, Int> ?: return@after
+            mentionedMessages.values.forEach { msg ->
+                if (msg.author.id !in StoreIgnoredUsers.ignoredIds) return@forEach
+                val ackedId = storeStream.messageAck.allInternal[msg.channelId]?.messageId ?: 0L
+                if (ackedId >= msg.id) return@forEach
+                result[msg.channelId] = (result[msg.channelId] ?: 1) - 1
+            }
+        }
+        patcher.after<WidgetGuildsListViewModel>(
+            "createDirectMessageItems",
+            Map::class.java,
+            Map::class.java,
+            ModelNotificationSettings::class.java
+        ) { param ->
+            val result = param.result as Sequence<GuildListItem.PrivateChannelItem>
+            param.result =
+                result.filterNot { ChannelUtils.getDMRecipient(it.channel)?.id in StoreIgnoredUsers.ignoredIds }
+        }
+        patcher.before<com.discord.stores.NotificationTextUtils>(
+            "shouldNotifyInAppPopup",
+            User::class.java,
+            ApiMessage::class.java,
+            Channel::class.java,
+            Map::class.java,
+            Channel::class.java,
+            Guild::class.java,
+            Map::class.java,
+            Map::class.java,
+            Map::class.java,
+            Long::class.java,
+            Long::class.javaObjectType
+        ) { (
+                param,
+                p0: User,
+                msg: ApiMessage,
+
+            ) ->
+            if (msg.e().id in StoreIgnoredUsers.ignoredIds) param.result = false
         }
     }
 
@@ -392,29 +424,41 @@ class Aversion : Plugin() {
     }
 
     fun patchUserDialog() {
-        patcher.after<`a$f`>("invoke",
-            Any::class.java
+        patcher.after<`a$f`>(
+            "invoke", Any::class.java
         ) { (_, viewModel: f.d.a) ->
             val dialog = receiver as a
             val binding = dialog.g()
             val user = viewModel.a
-            var ignoreButton = binding.root.findViewById<TextView>(R.id.user_actions_dialog_ignore_item)
+            var ignoreButton =
+                binding.root.findViewById<TextView>(R.id.user_actions_dialog_ignore_item)
             if (ignoreButton == null) {
-                ignoreButton = LayoutInflater.from(pluginCtx!!).inflate(R.layout.user_actions_ignore, binding.a, false).addTo(binding.a) as TextView
+                ignoreButton = LayoutInflater.from(pluginCtx!!)
+                    .inflate(R.layout.user_actions_ignore, binding.a, false)
+                    .addTo(binding.a) as TextView
             }
             val isIgnored = user.id in StoreIgnoredUsers.ignoredIds
-            val textId = if (isIgnored) R.string.user_actions_unignore else R.string.user_actions_ignore
-            ignoreButton.text = pluginCtx!!.getString(textId)
+            val textId =
+                if (isIgnored) R.string.user_actions_unignore else R.string.user_actions_ignore
+            ignoreButton.setText(textId)
             ignoreButton.setOnClickListener {
                 if (isIgnored) {
-                    sendIgnoreRequest(user.id, "DELETE", USER_ACTIONS_UNIGNORE_LOCATION) {
-                        val err = it ?: return@sendIgnoreRequest dialog.dismiss()
+                    sendIgnoreRequest(user.id, "DELETE", USER_ACTIONS_UNIGNORE_LOCATION) { err ->
+                        if (err == null) {
+                            dialog.dismiss()
+                            showToastWithId(R.string.successfully_unignored)
+                            return@sendIgnoreRequest
+                        }
                         logger.error("Failed to unignore", err)
                         logger.errorToast(pluginCtx!!.getString(R.string.failed_to_unignore), err)
                     }
                 } else {
-                    sendIgnoreRequest(user.id, "PUT", USER_ACTIONS_IGNORE_LOCATION) {
-                        val err = it ?: return@sendIgnoreRequest dialog.dismiss()
+                    sendIgnoreRequest(user.id, "PUT", USER_ACTIONS_IGNORE_LOCATION) { err ->
+                        if (err == null) {
+                            dialog.dismiss()
+                            showToastWithId(R.string.successfully_ignored)
+                            return@sendIgnoreRequest
+                        }
                         logger.error("Failed to ignore", err)
                         logger.errorToast(pluginCtx!!.getString(R.string.failed_to_ignore), err)
                     }
@@ -422,30 +466,35 @@ class Aversion : Plugin() {
             }
         }
     }
+
     fun patchSettings() {
-        patcher.after<WidgetSettingsAccount>("configureUI",
-            WidgetSettingsAccount.Model::class.java
+        patcher.after<WidgetSettingsAccount>(
+            "configureUI", WidgetSettingsAccount.Model::class.java
         ) {
             val binding = WidgetSettingsAccount.`access$getBinding$p`(this)
-            var ignoredUsersView = binding.root.findViewById<TextView>(R.id.settings_ignored_users_button)
+            var ignoredUsersView =
+                binding.root.findViewById<TextView>(R.id.settings_ignored_users_button)
             if (ignoredUsersView == null) {
                 val blockedUsersView = binding.G
                 val parent = blockedUsersView.parent as LinearLayout
                 val idx = parent.indexOfChild(blockedUsersView)
-                ignoredUsersView = LayoutInflater.from(pluginCtx!!).inflate(R.layout.ignored_users_button, parent, false).addTo(parent, idx) as TextView
+                ignoredUsersView = LayoutInflater.from(pluginCtx!!)
+                    .inflate(R.layout.ignored_users_button, parent, false)
+                    .addTo(parent, idx) as TextView
             }
             ignoredUsersView.setOnClickListener {
                 Utils.openPageWithProxy(it.context, AversionSettingsIgnoredUsers())
             }
         }
     }
+
     fun processChatEntries(
-        messages: List<Message>,
+        messages: List<ModelMessage>,
         items: MutableList<ChatListEntry>,
     ) {
         val hideBlockedEntries = AversionSettings.hideBlockedMessages
         val hideIgnoredEntries = AversionSettings.hideIgnoredMessages
-        val blockedGroups = mutableListOf(mutableListOf<Message>())
+        val blockedGroups = mutableListOf(mutableListOf<ModelMessage>())
         val ignoredUsers = StoreIgnoredUsers.ignoredIds
         val ignoreGroups = mutableListOf<Pair<Int, Int>>()
         var ignoreGroupStart = -1
@@ -461,7 +510,7 @@ class Aversion : Plugin() {
                 }
             } else if (blockedGroups.lastOrNull()
                     ?.isNotEmpty() == true
-            ) blockedGroups += mutableListOf<Message>()
+            ) blockedGroups += mutableListOf<ModelMessage>()
 
             if (currentMsg.author.id in ignoredUsers) {
                 val nextGroupMessage =
@@ -523,6 +572,31 @@ class Aversion : Plugin() {
             } else {
                 items[entryIndex] = newEntry
             }
+        }
+    }
+
+    fun handleReady(event: PartialReadyEvent) {
+        dispatch {
+            StoreIgnoredUsers.handleReady(
+                event
+            )
+        }
+    }
+
+    fun handleUpdate(event: UserRelationshipEvent) {
+        dispatch {
+            StoreIgnoredUsers.handleUpdate(
+                event
+            )
+            if (event.type == RELATIONSHIP_BLOCKED || event.userIgnored) clearExpandedIds()
+        }
+    }
+
+    fun showToastWithId(@StringRes res: Int, long: Boolean = false) {
+        Utils.mainThread.post {
+            Toast.makeText(
+                pluginCtx!!, res, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -589,14 +663,17 @@ class Aversion : Plugin() {
         }
 
         fun createLocationJson(location: String): String =
-            JSONObject().apply { put("location", location) }.toString().toByteArray(Charsets.UTF_8).let { Base64.encodeToString(it, Base64.NO_WRAP) }
+            JSONObject().apply { put("location", location) }.toString().toByteArray(Charsets.UTF_8)
+                .let { Base64.encodeToString(it, Base64.NO_WRAP) }
 
-        fun sendIgnoreRequest(userId: Long, method: String, location: String, callback: (Throwable?) -> Unit) {
+        fun sendIgnoreRequest(
+            userId: Long, method: String, location: String, callback: (Throwable?) -> Unit
+        ) {
             Utils.threadPool.execute {
                 val req = Http.Request.newDiscordRNRequest(
-                    "/users/@me/relationships/${userId}/ignore",
-                    method
-                ).setHeader("X-Context-Properties", createLocationJson(location)).setRequestTimeout(10000)
+                    "/users/@me/relationships/${userId}/ignore", method
+                ).setHeader("X-Context-Properties", createLocationJson(location))
+                    .setRequestTimeout(10000)
                 val res = req.execute()
                 Utils.mainThread.post {
                     val ex = if (!res.ok()) Http.HttpException(req, res) else null
@@ -612,6 +689,7 @@ class PluginFragmentFactory : FragmentFactory() {
         return super.instantiate(Aversion::class.java.classLoader!!, p1)
     }
 }
+
 val timeDifference = TimeZone.getDefault().rawOffset
 
 val Long.toLocal: Long

@@ -11,4 +11,6 @@
     <string name="user_actions_unignore">Unignore</string>
     <string name="failed_to_ignore">Failed to ignore user!</string>
     <string name="failed_to_unignore">Failed to unignore user!</string>
+    <string name="successfully_ignored">User has been ignored.</string>
+    <string name="successfully_unignored">User has been unignored.</string>
 </resources>
