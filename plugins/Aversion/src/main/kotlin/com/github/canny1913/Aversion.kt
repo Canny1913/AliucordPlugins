@@ -157,6 +157,7 @@ class Aversion : Plugin() {
 
     fun patchInit() {
         patcher.before<WidgetHome>("onCreate", Bundle::class.java) {
+            if (!AversionSettings.enableIndicator) return@before
             // we need a custom factory else app won't survive activity recreations
             // fixme: THIS IS A HORRIBLE SOLUTION
             childFragmentManager.fragmentFactory = PluginFragmentFactory()
@@ -258,6 +259,7 @@ class Aversion : Plugin() {
         patcher.before<WidgetHome>(
             "onViewBound", View::class.java
         ) {
+            if (!AversionSettings.enableIndicator) return@before
             val rootView = requireView() as ViewGroup
             if (rootView.findViewById<View>(R.id.indicator_fragment_container) != null) return@before
             val chatStatusView = rootView.findViewById<FragmentContainerView>("widget_status")

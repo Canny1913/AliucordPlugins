@@ -26,13 +26,15 @@ class AversionSettings: SettingsPage() {
         createSetting(
             "Enable Chat Indicator",
             "Adds an indicator at top of chat screen informing presence of blocked/ignored users in chat.",
-            enableIndicatorDelegate
+            enableIndicatorDelegate,
+            { Utils.promptRestart() }
         ).apply(::addView)
     }
     private fun createSetting(
         title: String?,
         description: String?,
         delegate: SettingsDelegate<Boolean>,
+        callback: (Boolean) -> Unit = {}
     ): CheckedSetting {
         return Utils.createCheckedSetting(
             requireContext(), CheckedSetting.ViewType.SWITCH, title, description
@@ -41,6 +43,7 @@ class AversionSettings: SettingsPage() {
             isChecked = setting
             setOnCheckedListener {
                 setting = !setting
+                callback(setting)
             }
         }
     }
