@@ -1,8 +1,10 @@
-version = "0.0.5"
+version = "0.0.6"
 description = "Reimagines blocked message support and adds ignored user support."
 
 aliucord {
     changelog = """
+        # 0.0.6
+        * Fixed a crash when opening Ignored Users screen.
         # 0.0.5
         * Notifications of ignored users are ignored by the client now.
         * Mentions from ignored users ignored by the client now.
