@@ -43,6 +43,7 @@ import com.aliucord.patcher.before
 import com.aliucord.patcher.component1
 import com.aliucord.patcher.component2
 import com.aliucord.patcher.component3
+import com.aliucord.patcher.instead
 import com.aliucord.utils.ChannelUtils
 import com.aliucord.utils.RxUtils.map
 import com.aliucord.utils.ViewUtils.addTo
@@ -151,6 +152,7 @@ class Aversion : Plugin() {
         patchFriendsList()
         patchUserDialog()
         patchSettings()
+        patchMisc()
     }
 
     fun patchInit() {
@@ -486,6 +488,13 @@ class Aversion : Plugin() {
                 Utils.openPageWithProxy(it.context, AversionSettingsIgnoredUsers())
             }
         }
+    }
+
+    fun patchMisc() {
+        // disable reified function marker for viewmodel delegates
+        patcher.instead<d0.z.d.m?>(
+            "reifiedOperationMarker", Int::class.javaPrimitiveType!!, String::class.java
+        ) {}
     }
 
     fun processChatEntries(
